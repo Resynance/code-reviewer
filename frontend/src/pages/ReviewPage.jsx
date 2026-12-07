@@ -146,7 +146,10 @@ export default function ReviewPage() {
     setResult(null)
     setSavedAt(null)
     setError(null)
-    if (!number) return
+    if (!number) {
+      setLoadingPr(false)
+      return
+    }
     setLoadingPr(true); setPrError(null)
     try {
       const data = await api.repoPr(repo, number)
