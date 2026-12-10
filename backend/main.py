@@ -165,7 +165,7 @@ def get_engine():
 # ------------------------------------------------------------------ #
 
 class ReviewRequestBody(BaseModel):
-    pr_number: int
+    pr_number: int = Field(..., ge=1)
     repo: str
     title: str
     description: str = ""
@@ -239,7 +239,7 @@ class EmailBody(BaseModel):
 
 class PrCommentBody(BaseModel):
     repo: str
-    pr_number: int
+    pr_number: int = Field(..., ge=1)
     body: str
 
 
@@ -656,7 +656,7 @@ def _save_review(request, result, source):
 
 
 @app.get("/api/reviews")
-def list_review_history(repo: Optional[str] = None, pr_number: Optional[int] = None, limit: int = Query(default=50, ge=1, le=500)):
+def list_review_history(repo: Optional[str] = None, pr_number: Optional[int] = Query(default=None, ge=1), limit: int = Query(default=50, ge=1, le=500)):
     """Return saved review runs (full history), newest first."""
     reviews = review_store.list_reviews(repo=repo, pr_number=pr_number, limit=limit)
     return {"reviews": [_normalize_result_payload(review) for review in reviews], "count": len(reviews)}
@@ -1334,7 +1334,7 @@ def repo_prs(repo: str):
 
 
 @app.get("/api/repos/pr")
-def repo_pr(repo: str, number: int):
+def repo_pr(repo: str, number: int = Query(..., ge=1)):
     """Fetch one PR's metadata + diff, shaped for the review form."""
     token = _token_for(repo)
     try:

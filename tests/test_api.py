@@ -377,6 +377,15 @@ def test_review_requires_api_key(client):
     assert resp.status_code == 400
 
 
+def test_review_rejects_non_positive_pr_number(client):
+    tc, _ = client
+    payload = {"pr_number": 0, "repo": "org/a", "title": "t", "diff": "+x"}
+    assert tc.post("/api/review", json=payload).status_code == 422
+    assert tc.get("/api/reviews", params={"pr_number": 0}).status_code == 422
+    assert tc.get("/api/repos/pr", params={"repo": "org/a", "number": 0}).status_code == 422
+    assert tc.post("/api/pr-comment", json={"repo": "org/a", "pr_number": 0, "body": "x"}).status_code == 422
+
+
 def test_review_enqueues_and_runs(client, monkeypatch):
     tc, main = client
     monkeypatch.setenv("OPENROUTER_API_KEY", "key")
