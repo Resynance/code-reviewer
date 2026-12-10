@@ -182,6 +182,11 @@ export default function ReviewPage() {
   }
 
   async function submit() {
+    const prNumber = Number(form.pr_number)
+    if (!Number.isInteger(prNumber) || prNumber < 1) {
+      setError('Enter a valid PR number before running a review.')
+      return
+    }
     setLoading(true)
     setResult(null)
     setSavedAt(null)
@@ -189,6 +194,7 @@ export default function ReviewPage() {
     try {
       const { id } = await api.createReview({
         ...form,
+        pr_number: prNumber,
         files_changed: form.files_changed.filter(Boolean),
         model: selectedModel?.model || undefined,
         provider: selectedModel?.provider || undefined,
@@ -248,7 +254,10 @@ export default function ReviewPage() {
           )}
         </Field>
         <Field label="PR Number" >
-          <input value={form.pr_number} onChange={e => set('pr_number', Number(e.target.value))}
+          <input value={form.pr_number} onChange={e => {
+            const value = e.target.value
+            set('pr_number', value === '' ? '' : Number(value))
+          }}
             type="number" style={inputStyle} />
         </Field>
         {repos.length > 0 && (
@@ -848,11 +857,12 @@ function TypeBadge({ type }) {
     style: '#9AA3B8', test_coverage: '#22C55E',
   }
   const color = colors[type] || 'var(--text-3)'
+  const label = String(type || 'suggestion').replace('_', ' ').toUpperCase()
   return (
     <span style={{
       fontSize: 10, fontWeight: 600, color, background: `${color}20`,
       padding: '2px 6px', borderRadius: 4, whiteSpace: 'nowrap', letterSpacing: '0.04em',
-    }}>{type?.replace('_', ' ').toUpperCase()}</span>
+    }}>{label}</span>
   )
 }
 
