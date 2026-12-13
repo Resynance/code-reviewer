@@ -194,6 +194,32 @@ def test_fetch_pr_shapes_form_data(monkeypatch):
     assert data["files_changed"] == ["a.py", "b.py"]
 
 
+def test_fetch_pr_augments_truncated_file_list_from_successful_diff(monkeypatch):
+    meta = FakeResp(200, {"number": 1, "title": "large", "body": "",
+                          "user": {"login": "dev"}, "base": {"ref": "main"}})
+    diff = FakeResp(200, None, "\n".join([
+        "diff --git a/a.py b/a.py",
+        "--- a/a.py",
+        "+++ b/a.py",
+        "@@ -1 +1 @@",
+        "-x",
+        "+y",
+        "diff --git a/late.py b/late.py",
+        "--- a/late.py",
+        "+++ b/late.py",
+        "@@ -1 +1 @@",
+        "-secret",
+        "+patient_id",
+    ]))
+    files = {1: FakeResp(200, [{"filename": "a.py"}])}
+    monkeypatch.setattr(httpx, "Client", lambda **kw: RouteClient(meta, diff, files))
+
+    data = gb.fetch_pr("org/repo", 1, token="t", max_file_pages=1)
+
+    assert data["diff"] == diff.text
+    assert data["files_changed"] == ["a.py", "late.py"]
+
+
 def test_fetch_pr_builds_diff_from_files_on_406(monkeypatch):
     # GitHub 406s the .diff media type on PRs with >300 files.
     meta = FakeResp(200, {"number": 1, "title": "big", "body": "",
