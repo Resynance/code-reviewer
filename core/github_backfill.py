@@ -176,6 +176,35 @@ def _diff_from_files(files: list) -> str:
     return "\n\n".join(parts)
 
 
+def _unique_paths(paths: list) -> list:
+    out = []
+    seen = set()
+    for path in paths:
+        if not path or path in seen:
+            continue
+        seen.add(path)
+        out.append(path)
+    return out
+
+
+def _paths_from_diff(diff: str) -> list:
+    """Extract touched paths from a successful unified diff response."""
+    paths = []
+    for line in (diff or "").splitlines():
+        if line.startswith("+++ b/"):
+            paths.append(line[len("+++ b/"):].strip())
+        elif line.startswith("--- a/"):
+            paths.append(line[len("--- a/"):].strip())
+        elif line.startswith("diff --git "):
+            # Keep the new-side path from the canonical header. Git quotes
+            # unusual names inconsistently across versions, so the +++/---
+            # headers above remain the primary source for those cases.
+            _, _, new_side = line.partition(" b/")
+            if new_side:
+                paths.append(new_side.strip())
+    return _unique_paths([p for p in paths if p != "/dev/null"])
+
+
 def fetch_pr(repo: str, number, token: str, max_file_pages: int = 20) -> dict:
     """Fetch one PR's metadata + unified diff + changed files, shaped for the
     review form. Raises ValueError / RuntimeError on the usual conditions.
@@ -208,11 +237,14 @@ def fetch_pr(repo: str, number, token: str, max_file_pages: int = 20) -> dict:
         diff_resp = client.get(base, headers={"Accept": "application/vnd.github.v3.diff"})
         if diff_resp.status_code == 200:
             diff = diff_resp.text
+            files_changed = _unique_paths([f.get("filename") for f in files] + _paths_from_diff(diff))
         elif diff_resp.status_code == 406:
             diff = _diff_from_files(files)  # too many files for the .diff endpoint
+            files_changed = _unique_paths([f.get("filename") for f in files])
         else:
             _raise_for_status(diff_resp, repo)
             diff = ""  # unreachable — _raise_for_status raises on non-200
+            files_changed = _unique_paths([f.get("filename") for f in files])
 
     return {
         "pr_number": meta.get("number", number),
@@ -222,7 +254,7 @@ def fetch_pr(repo: str, number, token: str, max_file_pages: int = 20) -> dict:
         "author": (meta.get("user") or {}).get("login", "unknown"),
         "base_branch": (meta.get("base") or {}).get("ref", "main"),
         "diff": diff,
-        "files_changed": [f.get("filename") for f in files],
+        "files_changed": files_changed,
     }
 
 
