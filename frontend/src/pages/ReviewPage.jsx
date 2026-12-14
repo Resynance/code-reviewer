@@ -55,6 +55,7 @@ export default function ReviewPage() {
   const [loadingPr, setLoadingPr] = useState(false)
   const [prError, setPrError] = useState(null)
   const [selectedPr, setSelectedPr] = useState('')
+  const [loadedPrSelection, setLoadedPrSelection] = useState('')
   // Available model slots from settings (null if not yet loaded).
   const [models, setModels] = useState(null) // [{label, model, provider}]
   // Which model slot the user picked; null = model 1 (default).
@@ -81,6 +82,7 @@ export default function ReviewPage() {
     currentRepoRef.current = repo
     prLoadRef.current += 1
     setSelectedPr('')
+    setLoadedPrSelection('')
     setLoadingPr(false)
     setPrError(null)
     setForm(f => resetLoadedPrFields(f, { repo }))
@@ -142,6 +144,7 @@ export default function ReviewPage() {
     const requestId = prLoadRef.current + 1
     prLoadRef.current = requestId
     setSelectedPr(number)
+    setLoadedPrSelection('')
     setForm(f => resetLoadedPrFields(f, number ? { pr_number: Number(number) } : {}))
     setResult(null)
     setSavedAt(null)
@@ -164,6 +167,7 @@ export default function ReviewPage() {
           files_changed: data.files_changed || [],
         }
       })
+      setLoadedPrSelection(`${repo}#${data.pr_number}`)
       // Surface the most recent saved review for this PR, so it's not "lost"
       // after a refresh — a fresh run replaces it.
       try {
@@ -227,6 +231,9 @@ export default function ReviewPage() {
       setTimeout(() => poll(id), 1500)
     }
   }
+
+  const selectedPrLoadIncomplete = !!selectedPr && loadedPrSelection !== `${form.repo}#${Number(selectedPr)}`
+  const runDisabled = loading || loadingPr || selectedPrLoadIncomplete || (executionMode === 'local_queue' && agenticReview && selectedAgentSources.length === 0)
 
   return (
     <div style={{ maxWidth: 900, width: '100%' }}>
@@ -360,7 +367,7 @@ export default function ReviewPage() {
       )}
 
       <div style={{ display: 'flex', gap: 12, alignItems: isMobile ? 'stretch' : 'center', flexDirection: isMobile ? 'column' : 'row', marginBottom: 28 }}>
-        <button onClick={submit} disabled={loading || loadingPr || (executionMode === 'local_queue' && agenticReview && selectedAgentSources.length === 0)} style={btnStyle(loading || loadingPr || (executionMode === 'local_queue' && agenticReview && selectedAgentSources.length === 0))}>
+        <button onClick={submit} disabled={runDisabled} style={btnStyle(runDisabled)}>
           {loading ? '⟳ Reviewing…' : '▶ Run Review'}
         </button>
         {error && <span style={{ color: 'var(--red)', fontSize: 13 }}>⚠ {error}</span>}
