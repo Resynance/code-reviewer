@@ -406,6 +406,40 @@ def test_review_enqueues_and_runs(client, monkeypatch):
     assert polled["status"] == "done" and polled["result"]["pr_number"] == 7
 
 
+def test_review_job_is_bound_to_creator_when_auth_enabled(client, monkeypatch):
+    tc, main = client
+    monkeypatch.setenv("SUPABASE_JWT_SECRET", AUTH_SECRET)
+    monkeypatch.setenv("ALLOWED_EMAILS", "alice@co.com,bob@co.com")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "key")
+    calls = {"count": 0}
+
+    class FakeEngine:
+        def review(self, req):
+            calls["count"] += 1
+            return ReviewResult(pr_number=req.pr_number, summary="ok", approved=True,
+                                confidence=0.8, issues=[], suggestions=[], past_decisions_applied=[],
+                                compliance_review={"enabled": req.compliance})
+
+    monkeypatch.setattr(main, "get_engine", lambda: FakeEngine())
+    alice = _auth_headers("alice@co.com")
+    bob = _auth_headers("bob@co.com")
+    job = tc.post(
+        "/api/review",
+        headers=alice,
+        json={"pr_number": 7, "repo": "org/a", "title": "t", "diff": "+secret"},
+    ).json()
+
+    assert tc.get(f"/api/review/{job['id']}", headers=bob).status_code == 403
+    assert tc.post(f"/api/review/{job['id']}/run", headers=bob).status_code == 403
+    assert calls["count"] == 0
+
+    polled = tc.get(f"/api/review/{job['id']}", headers=alice).json()
+    assert polled["request"]["diff"] == "+secret"
+    assert "_owner_email" not in polled["request"]
+    assert tc.post(f"/api/review/{job['id']}/run", headers=alice).json()["status"] == "done"
+    assert calls["count"] == 1
+
+
 def test_review_local_queue_skips_inline_run_and_can_complete_via_worker(client, monkeypatch):
     tc, main = client
     tc.put("/api/settings", json={"llm_execution_mode": "local_queue", "llm_worker_secret": "secret"})
@@ -894,6 +928,26 @@ def test_assessment_enqueues_and_runs(client, monkeypatch):
 
     polled = tc.get(f"/api/assessments/{job['id']}").json()
     assert polled["status"] == "done" and polled["result"]["repo"] == "org/a"
+
+
+def test_assessment_job_is_bound_to_creator_when_auth_enabled(client, monkeypatch):
+    tc, main = client
+    monkeypatch.setenv("SUPABASE_JWT_SECRET", AUTH_SECRET)
+    monkeypatch.setenv("ALLOWED_EMAILS", "alice@co.com,bob@co.com")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "key")
+    config_store.save_config({"github_token": "t", "repos": ["org/a"]})
+    monkeypatch.setattr(main, "AssessmentEngine", _fake_assessment_engine())
+
+    alice = _auth_headers("alice@co.com")
+    bob = _auth_headers("bob@co.com")
+    job = tc.post("/api/assessments", headers=alice, json={"repo": "org/a"}).json()
+
+    assert tc.get(f"/api/assessments/{job['id']}", headers=bob).status_code == 403
+    assert tc.post(f"/api/assessments/{job['id']}/run", headers=bob).status_code == 403
+    polled = tc.get(f"/api/assessments/{job['id']}", headers=alice).json()
+    assert polled["request"]["repo"] == "org/a"
+    assert "_owner_email" not in polled["request"]
+    assert tc.post(f"/api/assessments/{job['id']}/run", headers=alice).json()["status"] == "done"
 
 
 def test_assessment_rejects_unconfigured_repo(client, monkeypatch):
