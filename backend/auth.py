@@ -150,6 +150,14 @@ def _bearer_claims(request: Request) -> dict:
         raise HTTPException(status_code=401, detail=f"Invalid token: {e}")
 
 
+def current_user_email(request: Request) -> str:
+    """Return the canonical authenticated email, or "" when auth is disabled."""
+    if not _auth_enabled():
+        return ""
+    claims = _bearer_claims(request)
+    return _canonical_email(claims.get("email", ""))
+
+
 async def require_user(request: Request):
     if not _auth_enabled():
         return  # auth disabled (local dev / tests)

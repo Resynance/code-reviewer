@@ -27,7 +27,7 @@ from pydantic import BaseModel, Field
 # Add parent dir so we can import the core modules
 sys.path.insert(0, str(Path(__file__).parent.parent / "core"))
 
-from backend.auth import require_user, require_admin
+from backend.auth import require_user, require_admin, current_user_email
 import rate_limit as _rate_limit
 
 import config_store
@@ -144,6 +144,7 @@ except ImportError:
 
 _store = None
 _engine = None
+_JOB_OWNER_FIELD = "_owner_email"
 
 
 def get_store():
@@ -351,8 +352,36 @@ def _normalize_result_payload(result_payload: dict) -> dict:
     return payload
 
 
+def _with_job_owner(payload: dict, request: Request) -> dict:
+    payload = dict(payload or {})
+    owner = current_user_email(request)
+    if owner:
+        payload[_JOB_OWNER_FIELD] = owner
+    return payload
+
+
+def _require_job_owner(job: dict, request: Request):
+    owner = str(((job or {}).get("request") or {}).get(_JOB_OWNER_FIELD) or "").strip().lower()
+    # Jobs created before owner tracking shipped lack the marker; allow them so
+    # an in-flight deploy does not orphan work that users are already polling.
+    if not owner:
+        return
+    if current_user_email(request) != owner:
+        raise HTTPException(status_code=403, detail="Job does not belong to the authenticated user")
+
+
+def _public_job(job: dict) -> dict:
+    public = dict(job or {})
+    if isinstance(public.get("request"), dict):
+        req = dict(public["request"])
+        req.pop(_JOB_OWNER_FIELD, None)
+        public["request"] = req
+    return public
+
+
 def _summarize_job(job: dict) -> dict:
     req = dict((job or {}).get("request") or {})
+    req.pop(_JOB_OWNER_FIELD, None)
     diff = req.pop("diff", "")
     if job.get("job_type") == "compliance_followup":
         req_summary = {
@@ -577,7 +606,7 @@ def _execute_review(body: ReviewRequestBody, source: str) -> dict:
 
 
 @app.post("/api/review", dependencies=[Depends(require_review_quota)])
-def create_review(body: ReviewRequestBody):
+def create_review(body: ReviewRequestBody, request: Request):
     """Enqueue an async review and return its job id.
 
     The model call can take long enough to exceed the serverless function limit
@@ -592,12 +621,12 @@ def create_review(body: ReviewRequestBody):
     if executor == "inline" and not config_store.get_llm_api_key():
         raise HTTPException(status_code=400, detail="LLM API key not set")
     effective = _review_body_with_repo_defaults(body)
-    job = review_jobs.create_job(effective.model_dump(), job_type="review", executor=executor)
+    job = review_jobs.create_job(_with_job_owner(effective.model_dump(), request), job_type="review", executor=executor)
     return {"id": job["id"], "status": job["status"]}
 
 
 @app.post("/api/review/{job_id}/run")
-def run_review_job(job_id: str):
+def run_review_job(job_id: str, request: Request):
     """Execute a queued review job, persisting the outcome to the job record.
 
     Called by the client right after enqueue. The work runs in this request, but
@@ -609,28 +638,30 @@ def run_review_job(job_id: str):
         raise HTTPException(status_code=404, detail="Review job not found")
     if job.get("job_type") != "review":
         raise HTTPException(status_code=404, detail="Review job not found")
+    _require_job_owner(job, request)
     if job.get("executor") != "inline":
-        return job
+        return _public_job(job)
     if job["status"] != "queued":
-        return job
+        return _public_job(job)
     review_jobs.update_job(job_id, status="running")
     try:
         result = _execute_review(ReviewRequestBody(**job["request"]), source="api")
-        return review_jobs.update_job(job_id, status="done", result=result)
+        return _public_job(review_jobs.update_job(job_id, status="done", result=result))
     except Exception as e:
-        return review_jobs.update_job(job_id, status="error", error=str(e))
+        return _public_job(review_jobs.update_job(job_id, status="error", error=str(e)))
 
 
 @app.get("/api/review/{job_id}")
-def get_review_job(job_id: str):
+def get_review_job(job_id: str, request: Request):
     """Poll a review job's status/result."""
     job = review_jobs.get_job(job_id)
     if not job or job.get("job_type") != "review":
         raise HTTPException(status_code=404, detail="Review job not found")
+    _require_job_owner(job, request)
     if job.get("result"):
         job = dict(job)
         job["result"] = _normalize_result_payload(job["result"])
-    return job
+    return _public_job(job)
 
 
 def _save_review(request, result, source):
@@ -663,7 +694,7 @@ def list_review_history(repo: Optional[str] = None, pr_number: Optional[int] = N
 
 
 @app.post("/api/assessments", dependencies=[Depends(require_assessment_quota)])
-def create_assessment(body: AssessmentRequestBody):
+def create_assessment(body: AssessmentRequestBody, request: Request):
     """Enqueue an async project assessment and return its job id."""
     executor = _llm_execution_mode()
     if executor == "local_queue":
@@ -674,22 +705,23 @@ def create_assessment(body: AssessmentRequestBody):
     effective = _assessment_body_with_repo_defaults(body)
     payload = effective.model_dump()
     payload["_type"] = "assessment"
-    job = review_jobs.create_job(payload, job_type="assessment", executor=executor)
+    job = review_jobs.create_job(_with_job_owner(payload, request), job_type="assessment", executor=executor)
     return {"id": job["id"], "status": job["status"]}
 
 
 @app.post("/api/assessments/{job_id}/run")
-def run_assessment_job(job_id: str):
+def run_assessment_job(job_id: str, request: Request):
     """Execute a queued assessment job."""
     job = review_jobs.get_job(job_id)
     if not job:
         raise HTTPException(status_code=404, detail="Assessment job not found")
     if job.get("job_type") != "assessment":
         raise HTTPException(status_code=404, detail="Assessment job not found")
+    _require_job_owner(job, request)
     if job.get("executor") != "inline":
-        return job
+        return _public_job(job)
     if job["status"] != "queued":
-        return job
+        return _public_job(job)
     req = job["request"]
     _token_for(req["repo"])
     review_jobs.update_job(job_id, status="running")
@@ -700,21 +732,22 @@ def run_assessment_job(job_id: str):
             provider=req.get("provider"),
             compliance=req.get("compliance", False),
         ))
-        return review_jobs.update_job(job_id, status="done", result=result)
+        return _public_job(review_jobs.update_job(job_id, status="done", result=result))
     except Exception as e:
-        return review_jobs.update_job(job_id, status="error", error=str(e))
+        return _public_job(review_jobs.update_job(job_id, status="error", error=str(e)))
 
 
 @app.get("/api/assessments/{job_id}")
-def get_assessment_job(job_id: str):
+def get_assessment_job(job_id: str, request: Request):
     """Poll an assessment job's status/result."""
     job = review_jobs.get_job(job_id)
     if not job or job.get("job_type") != "assessment":
         raise HTTPException(status_code=404, detail="Assessment job not found")
+    _require_job_owner(job, request)
     if job.get("result"):
         job = dict(job)
         job["result"] = _normalize_result_payload(job["result"])
-    return job
+    return _public_job(job)
 
 
 @app.get("/api/assessments")
@@ -1136,7 +1169,7 @@ def claim_llm_job(body: WorkerClaimBody, x_worker_secret: Optional[str] = Header
     job = review_jobs.claim_next_job(job_types=wanted or None, executor="local_queue", worker_id=body.worker_id.strip())
     if not job:
         return Response(status_code=204)
-    return job
+    return _public_job(job)
 
 
 @app.post("/worker/llm/{job_id}/complete")
