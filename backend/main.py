@@ -12,7 +12,7 @@ import asyncio
 import logging
 from pathlib import Path
 from datetime import datetime
-from typing import Optional
+from typing import Annotated, Optional
 
 import httpx
 
@@ -123,6 +123,46 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+MAX_REVIEW_DIFF_CHARS = 1_000_000
+MAX_REVIEW_REQUEST_BYTES = MAX_REVIEW_DIFF_CHARS + 150_000
+MAX_REVIEW_DESCRIPTION_CHARS = 100_000
+MAX_REVIEW_TEXT_FIELD_CHARS = 1_000
+MAX_REVIEW_NAME_FIELD_CHARS = 256
+MAX_REVIEW_FILES_CHANGED = 2_000
+MAX_REVIEW_FILE_PATH_CHARS = 1_024
+MAX_REVIEW_AGENT_SOURCES = 50
+MAX_REVIEW_AGENT_SOURCE_CHARS = 128
+
+ReviewDiff = Annotated[str, Field(max_length=MAX_REVIEW_DIFF_CHARS)]
+ReviewDescription = Annotated[str, Field(max_length=MAX_REVIEW_DESCRIPTION_CHARS)]
+ReviewTextField = Annotated[str, Field(max_length=MAX_REVIEW_TEXT_FIELD_CHARS)]
+ReviewNameField = Annotated[str, Field(max_length=MAX_REVIEW_NAME_FIELD_CHARS)]
+ReviewFilePath = Annotated[str, Field(max_length=MAX_REVIEW_FILE_PATH_CHARS)]
+ReviewAgentSource = Annotated[str, Field(max_length=MAX_REVIEW_AGENT_SOURCE_CHARS)]
+
+
+@app.middleware("http")
+async def _reject_oversized_review_requests(request: Request, call_next):
+    """Keep oversized manual diffs out of the job store and worker queue."""
+    if request.method == "POST" and request.url.path == "/api/review":
+        content_length = request.headers.get("content-length")
+        if content_length:
+            try:
+                size = int(content_length)
+            except ValueError:
+                size = 0
+            if size > MAX_REVIEW_REQUEST_BYTES:
+                return JSONResponse(
+                    status_code=413,
+                    content={
+                        "detail": (
+                            "Review request too large; diff must be at most "
+                            f"{MAX_REVIEW_DIFF_CHARS} characters."
+                        )
+                    },
+                )
+    return await call_next(request)
+
 # Surface database connectivity failures as a clear 503 instead of an opaque 500.
 # The Postgres-backed stores raise psycopg.OperationalError when the DB is
 # unreachable (wrong DATABASE_URL, paused Supabase project, or pooler credentials
@@ -166,19 +206,19 @@ def get_engine():
 
 class ReviewRequestBody(BaseModel):
     pr_number: int
-    repo: str
-    title: str
-    description: str = ""
-    diff: str
-    author: str = "unknown"
-    base_branch: str = "main"
-    files_changed: list[str] = []
+    repo: ReviewNameField
+    title: ReviewTextField
+    description: ReviewDescription = ""
+    diff: ReviewDiff
+    author: ReviewNameField = "unknown"
+    base_branch: ReviewNameField = "main"
+    files_changed: list[ReviewFilePath] = Field(default_factory=list, max_length=MAX_REVIEW_FILES_CHANGED)
     # Optional per-review model override (frontend sends the slug of the chosen slot).
-    model: Optional[str] = None
-    provider: Optional[str] = None
+    model: Optional[ReviewTextField] = None
+    provider: Optional[ReviewTextField] = None
     compliance: bool = False
     agentic: bool = False
-    agent_sources: list[str] = []
+    agent_sources: list[ReviewAgentSource] = Field(default_factory=list, max_length=MAX_REVIEW_AGENT_SOURCES)
 
 
 class DecisionUpsertBody(BaseModel):
