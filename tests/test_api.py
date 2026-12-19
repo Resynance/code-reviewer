@@ -377,6 +377,15 @@ def test_review_requires_api_key(client):
     assert resp.status_code == 400
 
 
+def test_review_rejects_oversized_diff_before_enqueue(client):
+    tc, main = client
+    huge_diff = "+" * (main.MAX_REVIEW_REQUEST_BYTES + 1)
+    resp = tc.post("/api/review", json={"pr_number": 1, "repo": "org/a", "title": "t", "diff": huge_diff})
+    assert resp.status_code == 413
+    assert "Review request too large" in resp.json()["detail"]
+    assert main.review_jobs.list_jobs(limit=10) == []
+
+
 def test_review_enqueues_and_runs(client, monkeypatch):
     tc, main = client
     monkeypatch.setenv("OPENROUTER_API_KEY", "key")

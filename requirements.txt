@@ -1,6 +1,9 @@
 fastapi
 uvicorn[standard]
 chromadb
+# Chroma's bundled ONNX embedding function still calls Tokenizer.enable_truncation,
+# which was removed by the unrelated tokenizers 1.x package.
+tokenizers<1
 openai
 httpx
 python-multipart
